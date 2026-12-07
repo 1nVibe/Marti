@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Przepraszam cię</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1a0f24; overflow: hidden; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #pad { position: fixed; bottom: 18px; left: 0; right: 0; display: none; justify-content: space-between; padding: 0 18px; z-index: 2; }
+  #pad button { width: 64px; height: 64px; font-size: 24px; border: 3px solid #ffd6e4; background: #0005; color: #ffd6e4; border-radius: 14px; touch-action: none; font-family: monospace; font-weight: bold; }
+  @media (pointer: coarse) { #pad { display: flex; } }
+  #ui { position: fixed; top: 14px; right: 14px; display: none; gap: 10px; z-index: 3; }
+  #ui button { height: 44px; padding: 0 16px; font: bold 16px monospace; color: #ffe3ec; background: #5a1f3acc; border: 3px solid #ffd6e4; border-radius: 10px; cursor: pointer; }
+  #ui button:hover { background: #8e1f33; }
+  #music { position: fixed; top: 14px; left: 14px; z-index: 3; height: 40px; padding: 0 14px; font: bold 15px monospace; color: #ffe3ec; background: #5a1f3a99; border: 2px solid #ffd6e4aa; border-radius: 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="pad">
+  <div><button data-k="left">◀</button> <button data-k="right">▶</button></div>
+  <button data-k="act">E</button>
+</div>
+<div id="ui">
+  <button id="upBtn">▲</button>
+  <button id="downBtn">▼</button>
+  <button id="flipBtn">↻ Obróć</button>
+  <button id="closeBtn">✕</button>
+</div>
+<button id="music">♪ muzyka: wył.</button>
+
+<script>
+// ---------- ekran: cały, ale pikselowo ----------
+const cv = document.getElementById('c');
+let ctx = cv.getContext('2d');
+let W, H, GROUND_Y, S;
+function resize() {
+  S = Math.max(2, Math.round(innerHeight / 190));        // ile prawdziwych pikseli na 1 „piksel gry”
+  W = Math.ceil(innerWidth / S); H = Math.ceil(innerHeight / S);
+  cv.width = W; cv.height = H;
+  GROUND_Y = H - 34;
+  ctx.imageSmoothingEnabled = false;
+}
+addEventListener('resize', resize); resize();
+
+// ---------- sprite'y z tekstu ----------
+const PAL = {
+  k: '#1a0f1f', h: '#3b2418', s: '#f2c69b', d: '#d99c74', e: '#1a0f1f', c: '#3d5a99', C: '#2c4477',
+  p: '#2b2b3d', b: '#1f1414',
+  R: '#6a1424', r: '#8e1f33', q: '#b0303f',               // ciemnoczerwone włosy
+  w: '#f7e6ee', W: '#e2b7c9', m: '#ff8fae'               // sukienka / rumieniec
+};
+Object.assign(PAL, {
+  H: '#6b4329', j: '#33507f', J: '#25395e', n: '#f3efe9', N: '#d6d0c8', o: '#c98a63', g: '#e0e0e0'
+});
+// rysuje sprite z tekstu; outline = ciemny obrys 1px dookoła (jak w grach pixel-art)
+function sprite(rows, outline) {
+  const o = outline ? 1 : 0;
+  const c = document.createElement('canvas');
+  c.width = rows[0].length + 2 * o; c.height = rows.length + 2 * o;
+  const g = c.getContext('2d');
+  const solid = (x, y) => rows[y] && PAL[rows[y][x]];
+  if (outline) {
+    g.fillStyle = PAL.k;
+    for (let y = -1; y <= rows.length; y++) for (let x = -1; x <= rows[0].length; x++)
+      if (!solid(x, y) && (solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1) || solid(x, y + 1))) g.fillRect(x + o, y + o, 1, 1);
+  }
+  rows.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (PAL[ch]) { g.fillStyle = PAL[ch]; g.fillRect(x + o, y + o, 1, 1); }
+  }));
+  return c;
+}
+
+const heroTop = [
+  "...hhhh...",
+  "..hhhhhh..",
+  ".hhhhsss..",
+  ".hhsssse..",
+  "..hssssm..",
+  "...ssss...",
+  "..cccccc..",
+  ".scccccCs.",
+  ".scccccCs.",
+  "..cccccc..",
+  "..pppppp.."
+];
+const HERO = {
+  idle:  sprite([...heroTop, "..pp..pp..", "..pp..pp..", ".bbb..bbb."]),
+  stepA: sprite([...heroTop, "..pp...pp.", ".pp....pp.", "bbb....bbb"]),
+  stepB: sprite([...heroTop, "...pppp...", "...pppp...", "...bbbb..."])
+};
+
+const girlTop = [
+  "...RRRR....",
+  "..RrrrrR...",
+  ".RrqqrrrR..",
+  ".RrrsssrR..",
+  ".Rrssesrr..",
+  ".Rrsssmsr..",
+  ".RrrssssR..",
+  ".RrwwwwrR..",
+  ".RrwwwwwR..",
+  "..swwwwws..",
+  "..sWwwwWs..",
+  "..wwwwwww..",
+  ".wwwwwwwww.",
+  ".WwwwwwwwW.",
+  "..ss...ss..",
+];
+const GIRL = {
+  a: sprite([...girlTop, ".kkk...kkk."]),
+  blink: sprite(girlTop.map((r, i) => i === 4 ? ".Rrsskkrr.." : r).concat([".kkk...kkk."]))
+};
+const HEART = sprite([
+  ".mm.mm.",
+  "mqmmmmm",
+  "mmmmmmm",
+  ".mmmmm.",
+  "..mmm..",
+  "...m..."
+].map(r => r.replace(/q/g, 'w')));
+
+// ---------- świat ----------
+const WORLD = 900;
+const GIRL_X = WORLD - 70;
+let seed = 7; const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const stars   = Array.from({ length: 90 }, () => ({ x: rand(), y: rand() * 0.45, t: rand() * 6 }));
+const trees   = Array.from({ length: 16 }, (_, i) => ({ x: 30 + i * 55 + rand() * 25, h: 20 + rand() * 14 }));
+const lamps   = [160, 380, 600, GIRL_X - 40];
+const flowers = Array.from({ length: 90 }, () => ({ x: Math.floor(rand() * WORLD), c: ['#ff6b9a','#ffd1dc','#ffffff','#c86bff'][Math.floor(rand()*4)] }));
+const petals  = Array.from({ length: 45 }, () => newPetal(true));
+const flies   = Array.from({ length: 24 }, () => ({ x: rand() * WORLD, y: rand() * 40, p: rand() * 6 }));
+function newPetal(any) { return { x: rand() * 1.2, y: any ? rand() : -0.05, v: 0.03 + rand() * 0.04, p: rand() * 6 }; }
+
+const hero = { x: 30, dir: 1, t: 0 };
+let camX = 0, time = 0;
+const ui = document.getElementById('ui');
+const upBtn = document.getElementById('upBtn'), downBtn = document.getElementById('downBtn');
+
+// ====== TEKST NA ODWROCIE KARTECZKI ======
+const BACK_TEXT = 'Wiem że cię zraniłem i bardzo tego żałuję. ' +
+  'Mówić mogę że danej rzeczy już nie zrobię, ale prędzej czy później i tak kiedyś ją zrobię. ' +
+  'Chciałbym to wszystko cofnać co dziś i wczoraj od momentu grania w gre odśnieżarek. ' +
+  'Postaram się zmienić żeby ci nie zaszkodzić bo teraz sie czuje tragicznie i wole unikać takich sytuacji. ' +
+  'Przepraszam że ciagnalem ta kłtunie zamiast ją raz a dobrze skonczyć i juz do tego nie wracać. ' +
+  'Sumienie mnie gryzie i nie odpuści mam wrażenie że dzięki temu może przestańie. ' +
+  'Obiecuję że się postaram i że będę lepszy. Wybaczysz mi? ♥';
+
+const scene = { on: false, t: 0, dt: 0, hearts: [], side: 0, ang: 0, flipT: 0,
+                curPh: 0, scroll: 0, scrollY: 0, maxScroll: 0, userScroll: false };
+function resetScene() {
+  Object.assign(scene, { t: 0, hearts: [], side: 0, ang: 0, curPh: 0, scroll: 0, scrollY: 0, maxScroll: 0, userScroll: false });
+}
+
+// ---------- sterowanie ----------
+const keys = { left: false, right: false };
+const map = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+addEventListener('keydown', e => {
+  if (e.code === 'Escape') { closeScene(); return; }
+  if (e.code === 'Tab' && scene.on) { flip(); e.preventDefault(); return; }
+  if (e.code === 'KeyM') { toggleMusic(); return; }
+  if (scene.on && (e.code === 'ArrowUp' || e.code === 'KeyW')) { scrollNote(-1); e.preventDefault(); return; }
+  if (scene.on && (e.code === 'ArrowDown' || e.code === 'KeyS')) { scrollNote(1); e.preventDefault(); return; }
+  if (map[e.code]) keys[map[e.code]] = true;
+  if (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter') { act(); e.preventDefault(); }
+});
+document.getElementById('flipBtn').addEventListener('click', flip);
+document.getElementById('closeBtn').addEventListener('click', closeScene);
+addEventListener('wheel', e => { if (scene.on) scrollNote(Math.sign(e.deltaY)); }, { passive: true });
+document.getElementById('upBtn').addEventListener('click', () => scrollNote(-1));
+document.getElementById('downBtn').addEventListener('click', () => scrollNote(1));
+function flip() {
+  if (!scene.on || scene.t < 1.2) return;
+  scene.side ^= 1;
+  if (scene.side === 1) scene.flipT = scene.t;             
+}
+function closeScene() {
+  scene.on = false; resetScene();
+  keys.left = keys.right = false;
+}
+addEventListener('keyup', e => { if (map[e.code]) keys[map[e.code]] = false; });
+document.querySelectorAll('#pad button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); k === 'act' ? act() : keys[k] = true; });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => { if (k !== 'act') keys[k] = false; }));
+});
+const nearGirl = () => GIRL_X - hero.x < 30;
+function act() {
+  if (scene.on) { flip(); return; }
+  if (nearGirl()) { resetScene(); scene.on = true; }
+}
+
+// ---------- pętla ----------
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
+  update(dt); draw(); requestAnimationFrame(loop);
+}
+
+function update(dt) {
+  const dirIn = scene.on ? 0 : (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  if (dirIn) hero.dir = dirIn;
+  hero.x = Math.max(6, Math.min(GIRL_X - 16, hero.x + dirIn * 55 * dt));
+  hero.t = dirIn ? hero.t + dt : 0;
+  if (nearGirl() && !dirIn) hero.dir = 1;
+
+  camX += (Math.max(0, Math.min(WORLD - W, hero.x - W * 0.35)) - camX) * Math.min(1, dt * 4);
+  if (WORLD < W) camX = 0;
+
+  petals.forEach((p, i) => {
+    p.y += p.v * dt; p.x -= 0.015 * dt + Math.sin(time + p.p) * 0.0006;
+    if (p.y > 1.05 || p.x < -0.1) petals[i] = newPetal(false);
+  });
+
+  if (scene.on) {
+    scene.t += dt;
+    if (scene.t > 0.8 && Math.random() < dt * 6) scene.hearts.push({ x: W / 2 + (Math.random() - 0.5) * W * 0.8, y: H + 5, v: 12 + Math.random() * 18, p: Math.random() * 6 });
+    scene.hearts.forEach(h => h.y -= h.v * dt);
+    scene.hearts = scene.hearts.filter(h => h.y > -10);
+    scene.ang += (scene.side * Math.PI - scene.ang) * Math.min(1, dt * 7);
+    scene.scrollY += (scene.scroll - scene.scrollY) * Math.min(1, dt * 10);
+  }
+  scene.dt = dt;
+  ui.style.display = scene.on && scene.t > 1.2 ? 'flex' : 'none';
+  const canScroll = scene.side === 1 && scene.maxScroll > 0 ? '' : 'none';
+  upBtn.style.display = downBtn.style.display = canScroll;
+}
+
+const px = Math.round;
+
+function draw() {
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  g.addColorStop(0, '#1e1236'); g.addColorStop(0.35, '#5a2a63'); g.addColorStop(0.65, '#c4517a');
+  g.addColorStop(0.85, '#f08a76'); g.addColorStop(1, '#ffc994');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  stars.forEach(s => {
+    const a = 0.4 + 0.6 * Math.abs(Math.sin(time * 1.3 + s.t));
+    ctx.fillStyle = `rgba(255,235,245,${a})`;
+    ctx.fillRect(px(s.x * W), px(s.y * GROUND_Y), 1, 1);
+  });
+
+  const mx = px(W * 0.8 - camX * 0.02), my = px(GROUND_Y * 0.12);
+  ctx.fillStyle = '#fff0f5'; ctx.fillRect(mx, my, 10, 10); ctx.fillRect(mx - 1, my + 2, 12, 6); ctx.fillRect(mx + 2, my - 1, 6, 12);
+  ctx.fillStyle = '#3f1f4f'; ctx.fillRect(mx + 4, my, 7, 8); ctx.fillRect(mx + 6, my - 1, 4, 10);
+
+  const sx = px(W * 0.55 - camX * 0.05), sy = GROUND_Y - 16, R = 22;
+  for (let y = -R; y < 0; y++) {
+    if (y > -10 && (y + 30) % 4 === 0) continue;
+    const w = Math.floor(Math.sqrt(R * R - y * y));
+    ctx.fillStyle = y < -14 ? '#ffd97a' : '#ffb36b';
+    ctx.fillRect(sx - w, sy + y, w * 2, 1);
+  }
+
+  hills(0.25, '#7a3a6e', 26, 0.018, 9);
+  hills(0.5,  '#5b2a5a', 14, 0.03, 6);
+
+  trees.forEach(t => {
+    const x = px(t.x - camX * 0.8);
+    if (x < -24 || x > W + 24) return;
+    const top = px(GROUND_Y - t.h);
+    ctx.fillStyle = '#3a1f2b'; ctx.fillRect(x + 7, top + 8, 3, GROUND_Y - top - 8);
+    ctx.fillStyle = '#d66a9a'; ctx.fillRect(x, top + 2, 17, 9); ctx.fillRect(x + 3, top, 11, 13);
+    ctx.fillStyle = '#f5a3c7'; ctx.fillRect(x + 3, top + 1, 7, 4); ctx.fillRect(x + 11, top + 4, 4, 3);
+  });
+
+  ctx.fillStyle = '#4f8a5a'; ctx.fillRect(0, GROUND_Y, W, 3);
+  ctx.fillStyle = '#386646'; ctx.fillRect(0, GROUND_Y + 3, W, 2);
+  ctx.fillStyle = '#5a3b38'; ctx.fillRect(0, GROUND_Y + 5, W, H - GROUND_Y);
+  ctx.fillStyle = '#47302f';
+  for (let wx = Math.floor(camX / 8) * 8; wx < camX + W; wx += 8) {
+    const x = px(wx - camX), n = Math.abs(wx * 7919) % 5;
+    ctx.fillRect(x + n, GROUND_Y + 9 + n * 3, 2, 2);
+    ctx.fillRect(x + 4 - n % 3, GROUND_Y + 21 - n, 3, 2);
+  }
+  flowers.forEach(f => {
+    const x = px(f.x - camX); if (x < -2 || x > W) return;
+    ctx.fillStyle = '#386646'; ctx.fillRect(x, GROUND_Y - 2, 1, 2);
+    ctx.fillStyle = f.c; ctx.fillRect(x - 1, GROUND_Y - 4, 3, 2);
+  });
+
+  lamps.forEach(l => {
+    const x = px(l - camX); if (x < -20 || x > W + 20) return;
+    ctx.fillStyle = 'rgba(255,214,150,0.13)';
+    ctx.beginPath(); ctx.arc(x + 1, GROUND_Y - 28, 16 + Math.sin(time * 3 + l) * 1, 0, 7); ctx.fill();
+    ctx.fillStyle = '#24161f'; ctx.fillRect(x, GROUND_Y - 26, 2, 26); ctx.fillRect(x - 2, GROUND_Y - 31, 6, 1); ctx.fillRect(x - 1, GROUND_Y - 1, 4, 1);
+    ctx.fillStyle = '#ffe2a6'; ctx.fillRect(x - 1, GROUND_Y - 30, 4, 4);
+  });
+
+  flies.forEach(f => {
+    const x = px(f.x - camX * 0.9 + Math.sin(time * 0.7 + f.p) * 10);
+    const y = px(GROUND_Y - 8 - f.y - Math.sin(time + f.p) * 5);
+    if (x < 0 || x > W) return;
+    ctx.fillStyle = `rgba(255,240,170,${0.3 + 0.7 * Math.abs(Math.sin(time * 2 + f.p))})`;
+    ctx.fillRect(x, y, 1, 1);
+  });
+
+  ctx.fillStyle = '#0004';
+  ctx.fillRect(px(hero.x - camX + 1), GROUND_Y - 1, 8, 2);
+  ctx.fillRect(px(GIRL_X - camX + 1), GROUND_Y - 1, 9, 2);
+
+  const blink = (time % 3.5) < 0.12;
+  const gs = blink ? GIRL.blink : GIRL.a;
+  drawSprite(gs, GIRL_X - camX, GROUND_Y - gs.height + 1 + (Math.sin(time * 2) > 0.7 ? 1 : 0), -1);
+
+  let fr = HERO.idle, bob = 0;
+  if (hero.t > 0) {
+    const f = Math.floor(hero.t * 8) % 4;
+    fr = [HERO.stepA, HERO.idle, HERO.stepB, HERO.idle][f];
+    bob = f % 2 ? 0 : -1;
+  } else bob = Math.sin(time * 2.5) > 0.6 ? 1 : 0;
+  drawSprite(fr, hero.x - camX, GROUND_Y - fr.height + 1 + bob, hero.dir);
+
+  petals.forEach(p => {
+    ctx.fillStyle = '#ffc2d8';
+    const x = px(p.x * W), y = px(p.y * H);
+    ctx.fillRect(x, y, 2, 1); if (Math.sin(time * 4 + p.p) > 0) ctx.fillRect(x + 1, y + 1, 1, 1);
+  });
+
+  if (!scene.on) {
+    if (nearGirl()) {
+      const bx = px(GIRL_X - camX - 2), by = px(GROUND_Y - 30 + Math.sin(time * 4));
+      ctx.fillStyle = '#1a0f1f'; ctx.fillRect(bx, by, 15, 10);
+      ctx.fillStyle = '#ffe9f1'; ctx.fillRect(bx + 1, by + 1, 13, 8);
+      drawText('E', bx + 6, by + 3, '#b0303f', 1);
+      ctx.fillStyle = '#1a0f1f'; ctx.fillRect(bx + 6, by + 10, 3, 1); ctx.fillRect(bx + 7, by + 11, 1, 1);
+    } else if (hero.x < 120) {
+      const a = 0.5 + 0.5 * Math.sin(time * 3);
+      drawText('IDZ W PRAWO →', px(W / 2 - 26), 12, `rgba(255,220,235,${a})`, 1);
+    }
+  }
+
+  if (scene.on) drawScene();
+}
+
+function hills(par, col, base, f, amp) {
+  ctx.fillStyle = col;
+  for (let x = 0; x < W; x++) {
+    const wx = x + camX * par;
+    const h = base + Math.sin(wx * f) * amp + Math.sin(wx * f * 2.7 + 2) * amp * 0.5;
+    ctx.fillRect(x, px(GROUND_Y - h), 1, px(h) + 1);
+  }
+}
+
+function drawSprite(img, x, y, dir) {
+  x = px(x); y = px(y);
+  if (dir < 0) { ctx.save(); ctx.translate(x + img.width, y); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0); ctx.restore(); }
+  else ctx.drawImage(img, x, y);
+}
+
+// ---------- scena przeprosin ----------
+const ease = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
+
+function drawScene() {
+  const t = scene.t;
+  ctx.fillStyle = `rgba(40,8,30,${0.72 * ease(t * 1.5)})`;
+  ctx.fillRect(0, 0, W, H);
+
+  scene.hearts.forEach(h => drawSprite(HEART, h.x + Math.sin(time * 2 + h.p) * 4, h.y, 1));
+
+  const txt = 'PRZEPRASZAM CIĘ';
+  const fit = rows => Math.min(Math.floor((W * 0.8) / (Math.max(...rows.map(r => r.length)) * 4 + 18)), Math.floor(H * 0.42 / (rows.length * 8 + 14)));
+  const one = ['PRZEPRASZAM CIĘ'], two = ['PRZEPRASZAM', 'CIĘ'];
+  const rows = fit(two) > fit(one) ? two : one;
+  const ts = Math.max(1, fit(rows));                                                   // skala napisu
+  const hs = Math.max(2, Math.round(ts * 0.9));                                        // skala rąk
+  const pad = 6 * ts;
+  const tw = Math.max(...rows.map(r => r.length)) * 4 * ts - ts;
+  const padX = Math.max(pad, 12 * hs);                                                 // miejsce na palce po bokach
+  const pw = tw + padX * 2, ph = rows.length * 8 * ts - 3 * ts + pad * 2 + 4 * ts;
+  const px0 = px(W / 2 - pw / 2);
+
+  // wysuwanie od dołu z lekkim bujaniem
+  const finalBase = Math.min(H - 28 * hs, H / 2 + ph / 2);       // górna krawędź dłoni po wysunięciu
+  const startBase = H + ph + 4 * hs;
+  const baseY = startBase + (finalBase - startBase) * ease(t / 1.2) + Math.sin(time * 2) * hs * 0.7;
+  const tilt = Math.round(Math.sin(time * 1.3) * hs * 0.5);
+
+  const lay = backLayout(pw, ts, padX);
+  const maxPh = Math.max(ph, Math.min(H * 0.7, finalBase + 12 * hs - 14 * ts));
+  const targetPh = scene.side ? Math.min(Math.max(ph, lay.needH), maxPh) : ph;
+  if (!scene.curPh) scene.curPh = ph;
+  scene.curPh += (targetPh - scene.curPh) * Math.min(1, scene.dt * 6);
+  const cph = Math.round(scene.curPh);
+  const py0 = px(baseY + 12 * hs - cph);
+
+  const cos = Math.cos(scene.ang), back = cos < 0;
+  const card = getCard(pw + 2, cph + 2);
+  const main = ctx; ctx = card.getContext('2d');
+  ctx.clearRect(0, 0, card.width, card.height);
+  ctx.save(); ctx.translate(1, 1);
+  if (back) drawBack(pw, cph, ts, padX, lay); else drawFront(pw, ph, ts, pad, rows, txt, t, cph);
+  ctx.restore();
+  ctx = main;
+
+  const cw = Math.max(1, Math.round((pw + 2) * Math.abs(cos)));
+  const cx0 = px(W / 2 - cw / 2), cy0 = py0 - 1 + tilt;
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(cx0 + 2 * ts, cy0 + 2 * ts, cw, cph + 2);
+  ctx.drawImage(card, cx0, cy0, cw, cph + 2);
+  ctx.fillStyle = 'rgba(255,190,210,0.85)';
+  ctx.fillRect(px(W / 2 - 6 * ts * Math.abs(cos)), py0 - 2 * ts + tilt, Math.max(1, px(12 * ts * Math.abs(cos))), 4 * ts);
+
+  const half = Math.max((pw / 2) * Math.abs(cos), 13 * hs);
+  drawHand(px(W / 2 - half + 9 * hs), baseY + tilt, hs, -1);
+  drawHand(px(W / 2 + half - 9 * hs), baseY - tilt, hs, 1);
+
+  if (t > 2.5) {
+    const hint = scene.side && scene.maxScroll > 0 ? '↑↓ - PRZEWIŃ · E - OBRÓĆ · ESC' : 'E - OBRÓĆ · ESC - ZAMKNIJ';
+    drawText(hint, px(W / 2 - hint.length * 2), H - 9, 'rgba(255,214,228,0.65)', 1);
+  }
+}
+
+let cardCv = null;
+function getCard(w, h) {
+  if (!cardCv) cardCv = document.createElement('canvas');
+  if (cardCv.width !== w || cardCv.height !== h) { cardCv.width = w; cardCv.height = h; }
+  return cardCv;
+}
+
+function paper(pw, ph, ts, bg, line) {
+  ctx.fillStyle = PAL.k; ctx.fillRect(-1, -1, pw + 2, ph + 2);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, pw, ph);
+  ctx.fillStyle = line;
+  for (let ly = 3 * ts; ly < ph - ts; ly += 3 * ts) ctx.fillRect(ts, ly, pw - 2 * ts, Math.max(1, ts >> 1));
+}
+
+
+function drawFront(pw, ph, ts, pad, rows, txt, t, cph) {
+  paper(pw, cph, ts, '#fff6e6', '#f0dcc4');
+  ctx.fillStyle = '#f4a3b8'; ctx.fillRect(3 * ts, 0, Math.max(1, ts >> 1), cph);   // margines
+  const shown = t > 1.2 ? Math.min(txt.length, Math.floor((t - 1.2) * 10)) : 0;
+  let ty = pad, left = shown;
+  rows.forEach((r, i) => {
+    const part = r.slice(0, Math.max(0, left)); left -= r.length + 1;
+    drawText(part, px(pw / 2 - (r.length * 4 * ts - ts) / 2), ty + i * 8 * ts, '#8e1f33', ts);
+  });
+  ty += (rows.length - 1) * 8 * ts;
+  if (shown === txt.length) {
+    const k = Math.max(1, ts >> 1) + (Math.sin(time * 5) > 0.4 ? 1 : 0);
+    ctx.drawImage(HEART, px(pw / 2 - HEART.width * k / 2), ty + 7 * ts, HEART.width * k, HEART.height * k);
+  }
+}
+
+
+function backLayout(pw, ts, padX) {
+  const s = Math.max(1, Math.round(ts * 0.7)), lh = 7 * s;
+  const lines = wrap(BACK_TEXT, Math.max(1, Math.floor((pw - 2 * padX + s) / (4 * s))));
+  const top = 3 * ts + 7 * s, bottom = 3 * ts + HEART.height + 7 * s;   // miejsce na strzałki i serduszko
+  return { s, lh, lines, top, bottom, needH: top + lines.length * lh - 2 * s + bottom };
+}
+
+
+function drawBack(pw, ph, ts, padX, L) {
+  paper(pw, ph, ts, '#ffeef3', '#f5d3de');
+  const { s, lh, lines, top, bottom } = L;
+  const areaH = ph - top - bottom;
+  const visible = Math.max(1, Math.floor((areaH + 2 * s) / lh));
+  scene.maxScroll = Math.max(0, lines.length - visible);
+
+  const typed = Math.floor((scene.t - scene.flipT - 0.3) * 22);
+  let acc = 0, cur = 0;
+  for (let i = 0; i < lines.length; i++) { if (typed > acc) cur = i; acc += lines[i].length + 1; }
+  if (!scene.userScroll) scene.scroll = Math.min(scene.maxScroll, Math.max(0, cur - visible + 1));
+  scene.scroll = Math.min(scene.maxScroll, Math.max(0, scene.scroll));
+
+  const usedH = Math.min(lines.length, visible) * lh - 2 * s;
+  const y0 = px(top + (scene.maxScroll ? 0 : (areaH - usedH) / 2));
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, top - 2 * s, pw, visible * lh + s); ctx.clip();
+  let left = typed;
+  lines.forEach((l, i) => {
+    const part = l.slice(0, Math.max(0, left)); left -= l.length + 1;
+    const y = px(y0 + (i - scene.scrollY) * lh);
+    if (y > -lh && y < ph) drawText(part, px(pw / 2 - (l.length * 4 * s - s) / 2), y, '#8e1f33', s);
+  });
+  ctx.restore();
+
+  if (scene.maxScroll > 0) {
+    const blink = Math.floor(time * 3) % 2 ? '#b0303f' : '#e0708a';
+    if (scene.scrollY > 0.05) drawText('↑', px(pw / 2 - s), top - 6 * s, blink, s);
+    if (scene.scrollY < scene.maxScroll - 0.05) drawText('↓', px(pw / 2 - s), top + visible * lh, blink, s);
+    const trackY = top, trackH = visible * lh - 2 * s, bx = pw - padX + 2 * s;
+    const thumbH = Math.max(3 * s, trackH * visible / lines.length);
+    ctx.fillStyle = '#f5d3de'; ctx.fillRect(bx, trackY, s, trackH);
+    ctx.fillStyle = '#b0303f'; ctx.fillRect(bx, px(trackY + (trackH - thumbH) * (scene.scrollY / scene.maxScroll)), s, px(thumbH));
+  }
+
+  ctx.drawImage(HEART, pw - padX - HEART.width, ph - 3 * ts - HEART.height);
+}
+
+function scrollNote(d) {
+  if (!scene.on || scene.side !== 1 || !scene.maxScroll) return;
+  scene.userScroll = true;
+  scene.scroll = Math.min(scene.maxScroll, Math.max(0, Math.round(scene.scroll) + d));
+}
+
+function wrap(str, max) {
+  const out = [];
+  str.toUpperCase().split('\n').forEach(par => {
+    let line = '';
+    par.split(' ').forEach(word => {
+      while (word.length > max) { if (line) { out.push(line); line = ''; } out.push(word.slice(0, max)); word = word.slice(max); }
+      if (!line) line = word;
+      else if ((line + ' ' + word).length <= max) line += ' ' + word;
+      else { out.push(line); line = word; }
+    });
+    out.push(line);
+  });
+  return out;
+}
+
+
+function drawHand(cx, y, s, side) {
+  const parts = [
+  
+    [1, 20, 13, 20, 'c'],   
+    [1, 18, 13, 3, 'C'],    
+    [2, 6, 11, 13, 's'],  
+    [2, 1, 2, 7, 's'],      
+    [5, -1, 2, 8, 's'],     
+    [8, 0, 2, 7, 's'],     
+    [11, 2, 2, 6, 's'],   
+    [-1, 9, 4, 3, 's'],     
+    [-1, 8, 2, 2, 's'],
+  ];
+  const X = (ux, uw) => side > 0 ? cx + ux * s : cx - (ux + uw) * s;
+  ctx.fillStyle = PAL.k;
+  parts.forEach(([ux, uy, uw, uh]) => ctx.fillRect(px(X(ux, uw) - s), px(y + uy * s - s), (uw + 2) * s, (uh + 2) * s));
+  parts.forEach(([ux, uy, uw, uh, col]) => { ctx.fillStyle = PAL[col]; ctx.fillRect(px(X(ux, uw)), px(y + uy * s), uw * s, uh * s); });
+  // cień na dłoni i linie palców
+  ctx.fillStyle = PAL.d;
+  ctx.fillRect(px(X(2, 11)), px(y + 16 * s), 11 * s, 2 * s);
+  [4, 7, 10].forEach(ux => ctx.fillRect(px(X(ux, 1)), px(y + 6 * s), s, 3 * s));
+}
+
+// ---------- pikselowa czcionka 3x5 ----------
+const FONT = {
+  'A':'010101111101101','B':'110101110101110','C':'011100100100011','D':'110101101101110','E':'111100110100111',
+  'F':'111100110100100','G':'011100101101011','H':'101101111101101','I':'111010010010111','J':'001001001101010',
+  'K':'101101110101101','L':'100100100100111','M':'101111111101101','N':'110101101101101','O':'010101101101010',
+  'P':'110101110100100','Q':'010101101110011','R':'110101110101101','S':'011100010001110','T':'111010010010010',
+  'U':'101101101101111','V':'101101101101010','W':'101101111111101','X':'101101010101101','Y':'101101010010010',
+  'Z':'111001010100111','!':'010010010000010','?':'110001010000010','.':'000000000000010',',':'000000000010100',
+  '-':'000000111000000','→':'000010111010000',':':'000010000010000',' ':'000000000000000','♥':'000101111111010',
+  '0':'111101101101111','1':'010110010010111','2':'110001010100111','3':'110001010001110','4':'101101111001001',
+  '5':'111100110001110','6':'011100111101111','7':'111001010010010','8':'111101111101111','9':'111101111001110',
+  "'":'010010000000000','"':'101101000000000','(':'010100100100010',')':'010001001001010','+':'000010111010000',
+  '<':'001010100010001','>':'100010001010100','=':'000111000111000','·':'000000010000000','/':'001001010100100',
+  ';':'000010000010100','*':'000101010101000','↑':'010111010010010','↓':'010010010111010'
+};
+const PL = { 'Ą':'A','Ć':'C','Ę':'E','Ł':'L','Ń':'N','Ó':'O','Ś':'S','Ź':'Z','Ż':'Z' };
+function drawText(str, x, y, color, s) {
+  ctx.fillStyle = color;
+  [...str.toUpperCase()].forEach((ch, i) => {
+    const acc = PL[ch]; const glyph = FONT[acc || ch] || FONT['?'];
+    for (let p = 0; p < 15; p++) if (glyph[p] === '1') ctx.fillRect(x + (i * 4 + p % 3) * s, y + Math.floor(p / 3) * s, s, s);
+    if (ch === 'Ę' || ch === 'Ą') ctx.fillRect(x + (i * 4 + 2) * s, y + 5 * s, s, s);       
+    else if (acc) ctx.fillRect(x + (i * 4 + 1) * s, y - 2 * s, s, s);                        
+  });
+}
+
+const music = { ac: null, on: false, master: null, echo: null, next: 0, step: 0 };
+const freq = n => 440 * Math.pow(2, (n - 69) / 12);
+const CHORDS = [[53, 57, 60, 64], [52, 55, 59, 62], [50, 53, 57, 60], [48, 52, 55, 59]];
+const MELODY = [
+  [72, 0, 69, 0, 76, 0, 74, 0],
+  [71, 0, 67, 0, 74, 0, 72, 71],
+  [69, 0, 65, 0, 72, 0, 69, 67],
+  [67, 0, 64, 0, 71, 0, 0, 0],
+  [72, 0, 76, 0, 79, 0, 77, 76],
+  [74, 0, 71, 0, 67, 0, 71, 72],
+  [74, 0, 72, 0, 69, 0, 65, 69],
+  [72, 0, 0, 0, 0, 0, 0, 0]
+];
+const ARP = [0, 1, 2, 3, 2, 1, 2, 1];
+const EIGHTH = 0.36;
+
+function tone(type, f, t, dur, vol, attack, dest) {
+  const ac = music.ac, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(dest || music.master);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+
+function schedule() {
+  const ac = music.ac;
+  while (music.next < ac.currentTime + 0.25) {
+    const t = music.next, s = music.step;
+    const bar = Math.floor(s / 8), i = s % 8;
+    const ch = CHORDS[bar % 4], mel = MELODY[bar % 8][i];
+    if (i === 0) {
+      ch.forEach(n => tone('sine', freq(n), t, EIGHTH * 9, 0.035, 1.0, music.pad));   // pad
+      tone('sine', freq(ch[0] - 12), t, EIGHTH * 8, 0.12, 0.05);                       // bas
+    }
+    tone('sine', freq(ch[ARP[i]] + 12), t, 1.3, 0.05, 0.005, music.echo);               // pozytywka
+    tone('sine', freq(ch[ARP[i]] + 24), t, 0.5, 0.012, 0.005, music.echo);
+    if (mel) {
+      tone('triangle', freq(mel), t, 1.4, 0.07, 0.02, music.echo);                     // melodia
+      tone('sine', freq(mel + 12), t, 0.8, 0.02, 0.01, music.echo);
+    }
+    music.next += EIGHTH; music.step++;
+  }
+}
+
+function startMusic() {
+  if (!music.ac) {
+    const ac = music.ac = new (window.AudioContext || window.webkitAudioContext)();
+    music.master = ac.createGain(); music.master.gain.value = 0;
+    music.master.connect(ac.destination);
+    // echo
+    music.echo = ac.createGain();
+    const d = ac.createDelay(), fb = ac.createGain(), wet = ac.createGain(), lp = ac.createBiquadFilter();
+    d.delayTime.value = EIGHTH * 1.5; fb.gain.value = 0.35; wet.gain.value = 0.35; lp.type = 'lowpass'; lp.frequency.value = 2500;
+    music.echo.connect(music.master); music.echo.connect(d); d.connect(lp); lp.connect(fb); fb.connect(d); lp.connect(wet); wet.connect(music.master);
+    // miękki pad przez filtr
+    music.pad = ac.createBiquadFilter(); music.pad.type = 'lowpass'; music.pad.frequency.value = 900;
+    music.pad.connect(music.master);
+    music.next = ac.currentTime + 0.1;
+    setInterval(() => { if (music.on) schedule(); }, 60);
+  }
+  music.ac.resume();
+  if (!music.on) music.next = Math.max(music.next, music.ac.currentTime + 0.1);
+  music.on = true;
+  music.master.gain.cancelScheduledValues(music.ac.currentTime);
+  music.master.gain.setTargetAtTime(0.55, music.ac.currentTime, 0.8);
+  musicBtn.textContent = '♪ muzyka: wł.';
+}
+function stopMusic() {
+  music.on = false;
+  if (music.ac) music.master.gain.setTargetAtTime(0, music.ac.currentTime, 0.2);
+  musicBtn.textContent = '♪ muzyka: wył.';
+}
+function toggleMusic() { autoStarted = true; music.on ? stopMusic() : startMusic(); }
+const musicBtn = document.getElementById('music');
+musicBtn.addEventListener('click', e => { e.stopPropagation(); toggleMusic(); musicBtn.blur(); });
+// przeglądarki pozwalają na dźwięk dopiero po pierwszym kliknięciu / klawiszu
+let autoStarted = false;
+function autoStart(e) {
+  if (autoStarted || e.target === musicBtn || e.code === 'KeyM') return;
+  autoStarted = true; startMusic();
+}
+addEventListener('keydown', autoStart); addEventListener('pointerdown', autoStart);
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
